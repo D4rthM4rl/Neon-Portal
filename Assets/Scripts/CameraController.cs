@@ -1,6 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
-using Cinemachine;
+using Unity.Cinemachine;
 using UnityEngine;
 
 public class CameraController : MonoBehaviour
@@ -9,8 +9,13 @@ public class CameraController : MonoBehaviour
 
     /// <summary>The player GameObject the camera should follow.</summary>
     private GameObject player;
-    /// <summary>The currently active Cinemachine virtual camera.</summary>
-    [System.NonSerialized] public ICinemachineCamera virtualCamera;
+    /// <summary>
+    /// The currently active Cinemachine virtual camera. Typed as the concrete (deprecated but
+    /// still functional) CinemachineVirtualCamera rather than ICinemachineCamera, because CM3's
+    /// ICinemachineCamera interface no longer exposes Follow, State, or the owning GameObject -
+    /// those live on the concrete camera classes now.
+    /// </summary>
+    [System.NonSerialized] public CinemachineVirtualCamera virtualCamera;
     /// <summary>The Cinemachine Brain which drives the main camera.</summary>
     [System.NonSerialized] private CinemachineBrain brain;
     /// <summary>
@@ -39,7 +44,7 @@ public class CameraController : MonoBehaviour
             Debug.LogError("CinemachineBrain component not found on the camera.");
             return;
         }
-        brain.m_IgnoreTimeScale = true;
+        brain.IgnoreTimeScale = true;
         StartCoroutine(GetCamera(brain));
     }
 
@@ -56,28 +61,33 @@ public class CameraController : MonoBehaviour
             Debug.LogError("Player GameObject with tag 'Player' not found.");
             yield break;
         }
-        
-        // Wait until the active virtual camera is a CinemachineVirtualCamera
+
+        // Wait until the active virtual camera is available.
         while (brain.ActiveVirtualCamera == null)
         {
             yield return null;
         }
 
-        virtualCamera = brain.ActiveVirtualCamera;
-        
-        if (!virtualCamera.Follow) virtualCamera.Follow = player.transform;
+        // ActiveVirtualCamera comes back as the slimmed-down ICinemachineCamera interface in CM3,
+        // so cast down to the concrete type this rig actually uses. If you ran Cinemachine's scene
+        // upgrade tool and this camera is now a CinemachineCamera instead, this cast will return
+        // null and you'll want to rework this script around the new component pipeline instead.
+        virtualCamera = brain.ActiveVirtualCamera as CinemachineVirtualCamera;
+        if (virtualCamera == null)
+        {
+            Debug.LogError("Active Cinemachine camera is not a CinemachineVirtualCamera.");
+            yield break;
+        }
 
+        if (!virtualCamera.Follow) virtualCamera.Follow = player.transform;
 
         float targetAspect = 16f / 9f; // your original design aspect
         float windowAspect = (float)Screen.width / (float)Screen.height;
         float scaleHeight = windowAspect / targetAspect;
-        CameraState state = virtualCamera.State;
-        CinemachineVirtualCamera realVC = virtualCamera.VirtualCameraGameObject.GetComponent<CinemachineVirtualCamera>();
-        
 
         if (scaleHeight > 1.0f)
         {
-            realVC.m_Lens.OrthographicSize /= scaleHeight;
+            virtualCamera.m_Lens.OrthographicSize /= scaleHeight;
         }
     }
 
@@ -85,7 +95,7 @@ public class CameraController : MonoBehaviour
     {
         if (player != null && virtualCamera != null && Settings.instance != null && Settings.instance.rotateCameraWithGravity)
         {
-            Transform virtualCameraTransform = virtualCamera.VirtualCameraGameObject.transform;
+            Transform virtualCameraTransform = virtualCamera.transform;
             Vector2 grav = player.GetComponent<Player>().gravityDirection.normalized;
             float targetAngle = Vector2.SignedAngle(Vector2.down, grav);
 
@@ -137,21 +147,16 @@ public class CameraController : MonoBehaviour
         if (virtualCamera == null)
             return;
 
-        CinemachineVirtualCamera realVC =
-            virtualCamera.VirtualCameraGameObject.GetComponent<CinemachineVirtualCamera>();
-        if (realVC == null)
-            return;
-
-        CinemachineConfiner2D confiner = realVC.GetComponent<CinemachineConfiner2D>();
+        CinemachineConfiner2D confiner = virtualCamera.GetComponent<CinemachineConfiner2D>();
         if (confiner != null)
         {
             if (!hasSavedDamping)
-                savedConfinerDamping = confiner.m_Damping;
-            confiner.m_Damping = damping;
+                savedConfinerDamping = confiner.Damping;
+            confiner.Damping = damping;
         }
 
         CinemachineFramingTransposer transposer =
-            realVC.GetCinemachineComponent<CinemachineFramingTransposer>();
+            virtualCamera.GetCinemachineComponent<CinemachineFramingTransposer>();
         if (transposer != null)
         {
             if (!hasSavedDamping)
@@ -172,17 +177,12 @@ public class CameraController : MonoBehaviour
         if (virtualCamera == null)
             return;
 
-        CinemachineVirtualCamera realVC =
-            virtualCamera.VirtualCameraGameObject.GetComponent<CinemachineVirtualCamera>();
-        if (realVC == null)
-            return;
-
-        CinemachineConfiner2D confiner = realVC.GetComponent<CinemachineConfiner2D>();
+        CinemachineConfiner2D confiner = virtualCamera.GetComponent<CinemachineConfiner2D>();
         if (confiner != null)
-            confiner.m_Damping = savedConfinerDamping;
+            confiner.Damping = savedConfinerDamping;
 
         CinemachineFramingTransposer transposer =
-            realVC.GetCinemachineComponent<CinemachineFramingTransposer>();
+            virtualCamera.GetCinemachineComponent<CinemachineFramingTransposer>();
         if (transposer != null)
         {
             transposer.m_XDamping = savedXDamping;
