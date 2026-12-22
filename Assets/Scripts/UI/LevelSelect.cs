@@ -199,7 +199,6 @@ public class LevelSelect : MonoBehaviour
 
         level.GetSavedValues();
         SetButtonColors(levelButton);
-        level.AwaitLeaderboardData(level);
     }
 
     /// <summary>Reload a time on the menu for a level because the best time has changed.</summary>

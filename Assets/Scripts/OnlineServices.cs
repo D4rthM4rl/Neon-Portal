@@ -5,7 +5,8 @@ using System.Threading.Tasks;
 using Unity.Services.Authentication;
 using Unity.Services.Core;
 using Unity.Services.Leaderboards;
-using Newtonsoft.Json;
+using Unity.Services.Leaderboards.Exceptions;
+using ServiceEntry = Unity.Services.Leaderboards.Models.LeaderboardEntry;
 using Unity.Services.Analytics;
 using UnityEngine.UnityConsent;
 
@@ -22,10 +23,29 @@ public class OnlineServices : MonoBehaviour
 
     private static Task<bool> initializationTask;
 
+    /// <summary>The latest score upload. Finished once nothing is being sent.</summary>
+    private static Task uploadTask = Task.CompletedTask;
+
+    /// <summary>PlayerPrefs key listing the leaderboards with a score still to send.</summary>
+    private const string PendingListKey = "PendingScores";
+    private const string PendingScoreSuffix = "PendingScore";
+    private const int MaxAttempts = 3;
+
     async private void Awake() {
-        initializationTask = TryToGoOnline();
+        initializationTask = GoOnlineAfterSceneLoad();
         online = await initializationTask;
         if (online) Settings.instance.playerLeaderboardName = await OnlineServices.GetPlayerName();
+    }
+
+    /// <summary>
+    /// Waits a frame before connecting. In the editor, the Leaderboards package
+    /// clears its service just after the first scene loads (after Awake), so
+    /// initializing any earlier gets undone.
+    /// </summary>
+    private static async Task<bool> GoOnlineAfterSceneLoad()
+    {
+        await Task.Yield();
+        return await TryToGoOnline();
     }
 
     /// <summary>
@@ -38,6 +58,8 @@ public class OnlineServices : MonoBehaviour
 
     private static bool IsConnectivityFailure(System.Exception e)
     {
+        if (e is LeaderboardsException le && le.Reason == LeaderboardsExceptionReason.NoInternetConnection)
+            return true;
         string message = e.Message;
         return message.Contains("Network Error")
             || message.Contains("Unable to connect")
@@ -71,60 +93,107 @@ public class OnlineServices : MonoBehaviour
             await UnityServices.InitializeAsync();
             await AuthenticationService.Instance.SignInAnonymouslyAsync();
             online = true;
+            StartUpload();
             return true;
         }
         catch (System.Exception e)
         {
-            if (e.Message.Contains("Network Error:"))
+            Debug.LogWarning("Failed to go online: " + e);
+            // Some errors (like signing in twice) still leave us connected
+            online = UnityServices.State == ServicesInitializationState.Initialized
+                     && AuthenticationService.Instance.IsSignedIn;
+            if (online)
             {
-                Debug.LogWarning("Failed to go online: " + e.Message);
-                online = false;
-                return false;
+                StartUpload();
+                if (LevelSelect.instance != null) LevelSelect.instance.ReloadAllLevels();
             }
-            online = true;
-            LevelSelect.instance.ReloadAllLevels();
-            return true;
+            return online;
         }
     }
 
     /// <summary>
-    /// Gets the leaderboard response from the Leaderboards Service and returns
-    /// it or if it failed, returns null and sets online to false.
+    /// Saves a score to be sent to the leaderboard, and sends it now if online.
+    /// Unsent scores stay saved and are retried later, even after a restart.
     /// </summary>
     /// <param name="leaderboardID">ID of the leaderboard.</param>
     /// <param name="score">Score (time) to add to the leaderboard.</param>
-    public async static void AddPlayerScore(string leaderboardID, double score)
+    public static void SubmitScore(string leaderboardID, float score)
     {
-        try
+        // Only the fastest unsent time per level matters
+        string key = leaderboardID + PendingScoreSuffix;
+        PlayerPrefs.SetFloat(key, Mathf.Min(score, PlayerPrefs.GetFloat(key, float.PositiveInfinity)));
+
+        List<string> pending = GetPendingIDs();
+        if (!pending.Contains(leaderboardID)) pending.Add(leaderboardID);
+        SavePendingIDs(pending);
+
+        if (online) StartUpload();
+    }
+
+    private static List<string> GetPendingIDs()
+    {
+        return new List<string>(PlayerPrefs.GetString(PendingListKey, "")
+            .Split(new[] { ',' }, System.StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static void SavePendingIDs(List<string> ids)
+    {
+        PlayerPrefs.SetString(PendingListKey, string.Join(",", ids));
+        PlayerPrefs.Save();
+    }
+
+    /// <summary>Sends unsent scores once any upload already running has finished.</summary>
+    private static void StartUpload()
+    {
+        uploadTask = UploadPendingScores(uploadTask);
+    }
+
+    private static async Task UploadPendingScores(Task previousUpload)
+    {
+        await previousUpload;
+        foreach (string leaderboardID in GetPendingIDs())
         {
-            await LeaderboardsService.Instance.AddPlayerScoreAsync(leaderboardID, score);
-        }
-        catch (System.Exception e)
-        {
-            Debug.LogWarning("Failed to add player score to leaderboard: " + e.Message + " Going offline.");
-            online = false;
+            if (!online) return;
+            string key = leaderboardID + PendingScoreSuffix;
+            float score = PlayerPrefs.GetFloat(key, float.PositiveInfinity);
+            try
+            {
+                await WithRetries(() => LeaderboardsService.Instance.AddPlayerScoreAsync(leaderboardID, score));
+
+                // Keep it queued if a faster time was set while this one was sending
+                if (PlayerPrefs.GetFloat(key, float.PositiveInfinity) < score) continue;
+                List<string> pending = GetPendingIDs();
+                pending.Remove(leaderboardID);
+                SavePendingIDs(pending);
+                PlayerPrefs.DeleteKey(key);
+            }
+            catch (System.Exception e)
+            {
+                HandleServiceFailure(e, "Failed to add player score to leaderboard " + leaderboardID);
+            }
         }
     }
 
-    /// <summary>
-    /// Gets the leaderboard response from the Leaderboards Service and returns
-    /// it or if it failed, returns null and sets online to false.
-    /// </summary>
-    /// <param name="leaderboardID">ID of the leaderboard.</param>
-    /// <param name="tierID">ID of the tier.</param>
-    /// <returns>Serialized string of response results or null.</returns>
-    public async static Task<string> GetScoresByTier(string leaderboardID, string tierID)
+    /// <summary>Runs a request, trying again with a short wait if it fails.</summary>
+    private static async Task<T> WithRetries<T>(System.Func<Task<T>> request)
     {
-        try
+        for (int attempt = 1; ; attempt++)
         {
-            var leaderboardResponse = await LeaderboardsService.Instance.GetScoresByTierAsync(leaderboardID, tierID);
-            return JsonConvert.SerializeObject(leaderboardResponse.Results);
+            try
+            {
+                return await request();
+            }
+            catch (System.Exception e) when (attempt < MaxAttempts && !IsMissingEntry(e))
+            {
+                Debug.LogWarning("Request failed (attempt " + attempt + "): " + e.Message);
+                await Task.Delay(500 * attempt);
+            }
         }
-        catch (System.Exception e)
-        {
-            HandleServiceFailure(e, "Failed to retrieve leaderboard");
-            return null;
-        }
+    }
+
+    private static bool IsMissingEntry(System.Exception e)
+    {
+        return e is LeaderboardsException le && le.Reason == LeaderboardsExceptionReason.EntryNotFound;
     }
 
     /// <summary>
@@ -146,17 +215,18 @@ public class OnlineServices : MonoBehaviour
 
     /// <summary>
     /// Gets some amount of scores from the leaderboard.
-    /// Sets online to false if it fails.
+    /// Sets online to false if it fails to connect.
     /// </summary>
     /// <param name="leaderboardID">The ID (from Unity website)of the leaderboard to get.</param>
     /// <param name="options">GetScoresOptions to modify what scores to get from the leaderboard.</param>
-    /// <returns>String serialized from the leaderboard results.</returns>
-    public async static Task<string> GetScores(string leaderboardID, GetScoresOptions options = null)
+    /// <returns>The leaderboard results, or null if it failed.</returns>
+    public async static Task<List<ServiceEntry>> GetScores(string leaderboardID, GetScoresOptions options = null)
     {
         try
         {
-            var leaderboardResponse = await LeaderboardsService.Instance.GetScoresAsync(leaderboardID, options);
-            return JsonConvert.SerializeObject(leaderboardResponse.Results);
+            await uploadTask; // So a time that was just set is included
+            var response = await WithRetries(() => LeaderboardsService.Instance.GetScoresAsync(leaderboardID, options));
+            return response.Results;
         }
         catch (System.Exception e)
         {
@@ -167,24 +237,23 @@ public class OnlineServices : MonoBehaviour
 
     /// <summary>
     /// Gets some amount of scores from the leaderboard around the player.
-    /// Sets online to false if it fails.
+    /// Sets online to false if it fails to connect.
     /// </summary>
     /// <param name="leaderboardID">The ID (from Unity website)of the leaderboard to get.</param>
     /// <param name="options">GetPlayerRangeOptions to modify what scores to get from the leaderboard.</param>
-    /// <returns>String serialized from the leaderboard results.</returns>
-    public async static Task<string> GetPlayerRangeAsync(string leaderboardID, GetPlayerRangeOptions options = null)
+    /// <returns>The results (empty if the player has no time), or null if it failed.</returns>
+    public async static Task<List<ServiceEntry>> GetPlayerRangeAsync(string leaderboardID, GetPlayerRangeOptions options = null)
     {
         try
         {
-            var leaderboardResponse = await LeaderboardsService.Instance.GetPlayerRangeAsync(leaderboardID, options);
-            return JsonConvert.SerializeObject(leaderboardResponse.Results);
+            await uploadTask;
+            var response = await WithRetries(() => LeaderboardsService.Instance.GetPlayerRangeAsync(leaderboardID, options));
+            return response.Results;
         }
         catch (System.Exception e)
         {
-            Debug.Log("Level: " + leaderboardID);
-            if (e.Message.Contains("Leaderboard entry could not be found"))
-            return "Unbeaten online";
-            HandleServiceFailure(e, "Failed to retrieve scores around player");
+            if (IsMissingEntry(e)) return new List<ServiceEntry>();
+            HandleServiceFailure(e, "Failed to retrieve scores around player on " + leaderboardID);
             return null;
         }
     }
@@ -213,16 +282,18 @@ public class OnlineServices : MonoBehaviour
     /// to false if it fails.
     /// </summary>
     /// <param name="name">What to update the player's name to.</param>
-    public async static void UpdatePlayerName(string name)
+    /// <returns>The saved name including its #suffix, or null if it failed.</returns>
+    public async static Task<string> UpdatePlayerName(string name)
     {
         try
         {
-            await AuthenticationService.Instance.UpdatePlayerNameAsync(name);
+            return await AuthenticationService.Instance.UpdatePlayerNameAsync(name);
         }
         catch (System.Exception ex)
         {
             Debug.LogWarning("Failed to update player name: " + ex.Message + " Going offline.");
             online = false;
+            return null;
         }
     }
 

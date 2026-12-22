@@ -164,7 +164,7 @@ public class Settings : MonoBehaviour
     }
     
     /// <summary>Submits the player name from the textbox.</summary>
-    public void CompletePlayerName()
+    public async void CompletePlayerName()
     {
         string text = playerNameInput.GetComponent<TMP_InputField>().text;
         if (!OnlineServices.online)
@@ -195,8 +195,8 @@ public class Settings : MonoBehaviour
             }
         }
         playerNameErrorText.enabled = false;
-        playerLeaderboardName = text;
-        OnlineServices.UpdatePlayerName(text);
+        string savedName = await OnlineServices.UpdatePlayerName(text);
+        if (savedName != null) playerLeaderboardName = savedName;
     }
 
     /// <summary>Sets the color for Portal 1 to what was chosen in the color picker.</summary>

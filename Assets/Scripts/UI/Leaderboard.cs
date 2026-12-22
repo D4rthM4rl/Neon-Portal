@@ -4,7 +4,6 @@ using UnityEngine;
 using UnityEngine.UI;
 using System;
 using System.Threading.Tasks;
-using Newtonsoft.Json;
 using TMPro;
 
 /// <summary>
@@ -168,11 +167,13 @@ public class Leaderboard : MonoBehaviour
     /// <param name="level">Level to show the leaderboard for.</param>
     /// <param name="ui">Which leaderboard to show.</param>
     /// <param name="entries">Which entries to show on the leaderboard.</param>
-    public void ShowLeaderboard(Level level, LeaderboardUI ui, List<LeaderboardEntry> entries)
+    /// <param name="title">Title to show above the entries.</param>
+    public void ShowLeaderboard(Level level, LeaderboardUI ui, List<LeaderboardEntry> entries, string title)
     {
         ui.container.SetActive(true);
         ui.scrollView.SetActive(true);
         ui.starUI.container.SetActive(false);
+        HideRows(ui);
 
         if (!OnlineServices.online)
         {
@@ -181,7 +182,7 @@ public class Leaderboard : MonoBehaviour
             return;
         }
 
-        if (entries == null)
+        if (entries == null || entries.Count == 0)
         {
             ui.title.text = "Leaderboard" + Environment.NewLine + Environment.NewLine + "No Entries";
             ui.title.transform.localPosition = Vector3.up * 32;
@@ -189,6 +190,7 @@ public class Leaderboard : MonoBehaviour
         }
         else 
         {
+            ui.title.text = title;
             ui.title.transform.localPosition = Vector3.up * 50;
         }
         
@@ -197,44 +199,55 @@ public class Leaderboard : MonoBehaviour
 
     private async void LoadAndShowTop20(Level level, LeaderboardUI ui)
     {
-        PrepareLeaderboardView(ui);
+        int version = PrepareLeaderboardView(ui);
         ui.title.text = "Top 20 Leaderboard";
         ui.title.transform.localPosition = Vector3.up * 50;
 
         if (!Settings.instance.participateInLeaderboard)
         {
-            ShowLeaderboard(level, ui, null);
+            ShowLeaderboard(level, ui, null, "Top 20 Leaderboard");
             return;
         }
 
         ui.title.text = "Top 20 Leaderboard" + Environment.NewLine + Environment.NewLine + "Loading...";
-        level.top20 = await GetTopPlayers(level, 20);
-        ShowLeaderboard(level, ui, level.top20);
+        List<LeaderboardEntry> entries = await GetTopPlayers(level, 20);
+        if (version != ui.viewVersion) return; // Player switched tab or level while loading
+        ShowLeaderboard(level, ui, entries, "Top 20 Leaderboard");
     }
 
     private async void LoadAndShowMyRanks(Level level, LeaderboardUI ui)
     {
-        PrepareLeaderboardView(ui);
+        int version = PrepareLeaderboardView(ui);
         ui.title.text = "My Rank in Leaderboard";
         ui.title.transform.localPosition = Vector3.up * 50;
 
         if (!Settings.instance.participateInLeaderboard)
         {
-            ShowLeaderboard(level, ui, null);
+            ShowLeaderboard(level, ui, null, "My Rank in Leaderboard");
             return;
         }
 
         ui.title.text = "My Rank in Leaderboard" + Environment.NewLine + Environment.NewLine + "Loading...";
-        level.myRanks = await GetMyRanks(level);
-        ShowLeaderboard(level, ui, level.myRanks);
+        List<LeaderboardEntry> entries = await GetMyRanks(level);
+        if (version != ui.viewVersion) return; // Player switched tab or level while loading
+        ShowLeaderboard(level, ui, entries, "My Rank in Leaderboard");
     }
 
-    private void PrepareLeaderboardView(LeaderboardUI ui)
+    /// <returns>Version number of this view, used to detect if it has been replaced.</returns>
+    private int PrepareLeaderboardView(LeaderboardUI ui)
     {
+        HideRows(ui);
         ui.container.SetActive(true);
         ui.scrollView.SetActive(true);
         ui.starUI.container.SetActive(false);
         ui.rankingsContainer.SetActive(true);
+        return ++ui.viewVersion;
+    }
+
+    /// <summary>Hides all rows so entries from an earlier view don't linger.</summary>
+    private void HideRows(LeaderboardUI ui)
+    {
+        foreach (LeaderboardRow row in ui.leaderboardRows) row.gameObject.SetActive(false);
     }
 
     /// <summary>
@@ -284,6 +297,7 @@ public class Leaderboard : MonoBehaviour
     {
         ui.refresh.onClick.RemoveAllListeners();
         ui.refresh.onClick.AddListener(() => ShowStars(level, bestTime, ui, prevStars));
+        ui.viewVersion++; // Stops a pending leaderboard load from replacing the stars
         ui.starUI.container.SetActive(true);
         ui.rankingsContainer.SetActive(false);
         ui.scrollView.SetActive(false);
@@ -303,59 +317,10 @@ public class Leaderboard : MonoBehaviour
     /// </summary>
     /// <param name="level">What level to submit the time for.</param>
     /// <param name="time">Time the level was beaten in.</param>
-    public async void SubmitTime(Level level, float time)
-    {   
-        if (Settings.instance.participateInLeaderboard && OnlineServices.online)
-        {
-            try 
-            {
-                OnlineServices.AddPlayerScore(level.ToString(), time);
-                await GetMyRanks(level);
-            }
-            catch (Exception e) 
-            {
-                Debug.LogWarning($"Failed to submit score: {e}");
-                throw;
-            }
-        }
-    }
-
-    /// <summary>Gets the top Leaderboard entry (fastest time) for a level.</summary>
-    /// <param name="level">What level to get the top score for.</param>
-    /// <returns>Leaderboard entry containing </returns>
-    public async Task<LeaderboardEntry> GetWorldRecord(Level level)
+    public void SubmitTime(Level level, float time)
     {
-        if (!Settings.instance.participateInLeaderboard || !OnlineServices.online)
-        {
-            // Debug.LogWarning("Leaderboard is not enabled or not online.");
-            return new LeaderboardEntry { DisplayName = "Not Online", Time = float.PositiveInfinity };
-        }
-        string levelTitle = "W" + level.world + "L" + level.level;
-        try
-        {
-            string response = await OnlineServices.GetScoresByTier(levelTitle, "Purple");
-            if (!OnlineServices.online) return new LeaderboardEntry {
-                                                DisplayName = "Offline",
-                                                Time = float.PositiveInfinity
-                                                };
-            string name = "";
-            string score = "";
-            if (response == "[]")
-            {
-                return new LeaderboardEntry { DisplayName = "No scores", Time = float.PositiveInfinity };
-            }
-            else
-            {
-                name = response.Split(',')[1].Split(':')[1].Replace("\"", "");
-                score = response.Split(',')[3].Split(':')[1];
-                return new LeaderboardEntry { DisplayName = "No scores", Time = float.Parse(score) };;
-            }
-        }
-        catch (System.Exception e)
-        {
-            Debug.LogWarning("Failed to retrieve leaderboard: " + e.Message);
-            return new LeaderboardEntry { DisplayName = "No scores", Time = float.PositiveInfinity };
-        }
+        if (Settings.instance.participateInLeaderboard)
+            OnlineServices.SubmitScore(level.ToString(), time);
     }
 
     /// <summary>
@@ -363,138 +328,42 @@ public class Leaderboard : MonoBehaviour
     /// </summary>
     /// <param name="level">Level to get the entries for.</param>
     /// <param name="howMany">How many of the top entries to get.</param>
-    /// <returns>List of the top (fastest) n Leaderboard entries.</returns>
+    /// <returns>List of the top (fastest) n Leaderboard entries, or null if unavailable.</returns>
     public async Task<List<LeaderboardEntry>> GetTopPlayers(Level level, int howMany = 10)
     {
-        if (!Settings.instance.participateInLeaderboard)
-        {
-            Debug.LogWarning("Leaderboard is not enabled.");
-            return null;
-        }
         Debug.Assert(level != null, "Level cannot be null");
         Debug.Assert(howMany > 0, "howMany must be greater than 0");
 
-        string levelTitle = "W" + level.world + "L" + level.level;
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            if (attempt > 0)
-                await Task.Delay(500 * attempt);
+        await OnlineServices.WaitForInitializationAsync();
+        if (!Settings.instance.participateInLeaderboard || !OnlineServices.online) return null;
 
-            await OnlineServices.WaitForInitializationAsync();
-            if (!OnlineServices.online)
-            {
-                Debug.LogWarning("Leaderboard is not online.");
-                return null;
-            }
-
-            try
-            {
-                int offset = 0;
-                string response = await OnlineServices.GetScores(levelTitle,
-                    new Unity.Services.Leaderboards.GetScoresOptions
-                    {
-                        Offset = offset, Limit = howMany
-                    });
-                if (response == "[]" || response == null)
-                {
-                    Debug.Log("No scores found for this level.");
-                    return null;
-                }
-
-                List<LeaderboardEntry> leaderboardEntries = new List<LeaderboardEntry>();
-                string name = "";
-                string score = "";
-                string[] entries = response.Split(new string[] { "},{" }, StringSplitOptions.RemoveEmptyEntries);
-                int rank = offset + 1;
-                for (int i = 0; i < entries.Length; i++)
-                {
-                    string entry = entries[i];
-                    if (!entry.Contains(',') || !entry.Contains(':'))
-                        continue;
-                    name = entry.Split(',')[1].Split(':')[1].Replace("\"", "");
-                    score = entry.Split(',')[3].Split(':')[1];
-                    leaderboardEntries.Add(new LeaderboardEntry { 
-                        DisplayName = name,
-                        Time = float.Parse(score),
-                        Rank = rank
-                    });
-                    rank++;
-                }
-                return leaderboardEntries;
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogWarning("Failed to retrieve leaderboard (attempt " + (attempt + 1) + "): " + e.Message);
-            }
-        }
-
-        Debug.LogError("Failed to retrieve leaderboard after retries.");
-        return null;
+        var results = await OnlineServices.GetScores(level.ToString(),
+            new Unity.Services.Leaderboards.GetScoresOptions { Limit = howMany });
+        return ToEntries(results);
     }
 
     /// <summary>Gets 5 entries on each side of the player.</summary>
     /// <param name="level">Which level to get entries for.</param>
-    /// <returns>List of entries around and including the player.</returns>
+    /// <returns>List of entries around and including the player, or null if unavailable.</returns>
     public async Task<List<LeaderboardEntry>> GetMyRanks(Level level)
     {
-        if (!Settings.instance.participateInLeaderboard)
-        {
-            Debug.LogWarning("Leaderboard is not enabled.");
-            return null;
-        }
         Debug.Assert(level != null, "Level cannot be null");
-        string levelTitle = "W" + level.world + "L" + level.level;
 
-        for (int attempt = 0; attempt < 3; attempt++)
+        await OnlineServices.WaitForInitializationAsync();
+        if (!Settings.instance.participateInLeaderboard || !OnlineServices.online) return null;
+
+        return ToEntries(await OnlineServices.GetPlayerRangeAsync(level.ToString()));
+    }
+
+    /// <summary>Converts the service's results into entries to display.</summary>
+    private static List<LeaderboardEntry> ToEntries(List<Unity.Services.Leaderboards.Models.LeaderboardEntry> results)
+    {
+        return results?.ConvertAll(r => new LeaderboardEntry
         {
-            if (attempt > 0)
-                await Task.Delay(500 * attempt);
-
-            await OnlineServices.WaitForInitializationAsync();
-            if (!OnlineServices.online)
-            {
-                Debug.LogWarning("Leaderboard is not online.");
-                return null;
-            }
-
-            try
-            {
-                string response = await OnlineServices.GetPlayerRangeAsync(levelTitle);
-                if (response == "[]" || response == null)
-                {
-                    Debug.Log("No scores found for this level.");
-                    return null;
-                }
-
-                List<LeaderboardEntry> leaderboardEntries = new List<LeaderboardEntry>();
-                string name = "";
-                string score = "";
-                string[] entries = response.Split(new string[] { "},{" }, StringSplitOptions.RemoveEmptyEntries);
-                string rank = "";
-                for (int i = 0; i < entries.Length; i++)
-                {
-                    string entry = entries[i];
-                    if (!entry.Contains(',') || !entry.Contains(':'))
-                        continue;
-                    name = entry.Split(',')[1].Split(':')[1].Replace("\"", "");
-                    rank = entry.Split(',')[2].Split(':')[1].Replace("\"", "");
-                    score = entry.Split(',')[3].Split(':')[1];
-                    leaderboardEntries.Add(new LeaderboardEntry { 
-                        DisplayName = name,
-                        Time = float.Parse(score),
-                        Rank = (int.Parse(rank) + 1)
-                    });
-                }
-                return leaderboardEntries;
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogWarning("Failed to retrieve my ranks (attempt " + (attempt + 1) + "): " + e.Message);
-            }
-        }
-
-        Debug.LogError("Failed to retrieve my ranks after retries.");
-        return null;
+            DisplayName = r.PlayerName,
+            Time = (float)r.Score,
+            Rank = r.Rank + 1 // The service counts from 0
+        });
     }
 }
 
@@ -521,6 +390,9 @@ public class LeaderboardUI
     public GameObject rankingsContainer;
 
     [HideInInspector] public List<LeaderboardRow> leaderboardRows = new List<LeaderboardRow>();
+
+    /// <summary>Goes up every time the panel changes what it is showing.</summary>
+    [NonSerialized] public int viewVersion;
 }
 
 /// <summary>UI Objects for the star menu</summary>

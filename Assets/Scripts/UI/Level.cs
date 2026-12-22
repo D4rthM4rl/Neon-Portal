@@ -27,18 +27,12 @@ public class Level
     /// <summary>Total resets in this level across all attempts.</summary>
     [HideInInspector] public float totalResets = 0;
 
-    /// <summary>List of the top 20 entries/times on the leaderboard for this level.</summary>
-    [NonSerialized] public List<LeaderboardEntry> top20;
-    /// <summary>List of the 10 entries/times around me on the leaderboard for this level.</summary>
-    [NonSerialized] public List<LeaderboardEntry> myRanks;
     public Level(int world, int level)
     {
         this.world = world;
         this.level = level;
         this.bestTime = float.PositiveInfinity;
         this.beaten = false;
-        top20 = new List<LeaderboardEntry>();
-        myRanks = new List<LeaderboardEntry>();
     }
 
     public void GetSavedValues()
@@ -58,20 +52,6 @@ public class Level
             l.totalResets = PlayerPrefs.GetInt(title + "Resets", 0);
         }
     }
-
-    public async void AwaitLeaderboardData(Level l)
-    {
-        if (!Settings.instance.participateInLeaderboard)
-            return;
-
-        await OnlineServices.WaitForInitializationAsync();
-        if (!OnlineServices.online)
-            return;
-
-        l.top20 = await Leaderboard.instance.GetTopPlayers(l, 20);
-        l.myRanks = await Leaderboard.instance.GetMyRanks(l);
-    }
-
 
     /// <summary>Saves a level completion, saving best time and new total time spent on it.</summary>
     /// <param name="time">Time spent on this completion.</param>
