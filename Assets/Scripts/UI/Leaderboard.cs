@@ -175,25 +175,21 @@ public class Leaderboard : MonoBehaviour
         ui.starUI.container.SetActive(false);
         HideRows(ui);
 
+        ui.title.text = title;
+
         if (!OnlineServices.online)
         {
-            ui.title.text = "Leaderboard" + Environment.NewLine + Environment.NewLine + "Offline";
-            ui.title.transform.localPosition = Vector3.up * 32;
+            ShowStatus(ui, "Offline");
             return;
         }
 
         if (entries == null || entries.Count == 0)
         {
-            ui.title.text = "Leaderboard" + Environment.NewLine + Environment.NewLine + "No Entries";
-            ui.title.transform.localPosition = Vector3.up * 32;
+            ShowStatus(ui, "No Entries");
             return;
         }
-        else 
-        {
-            ui.title.text = title;
-            ui.title.transform.localPosition = Vector3.up * 50;
-        }
-        
+
+        ShowStatus(ui, "");
         EnterLeaderboardData(entries, ui);
     }
 
@@ -201,7 +197,6 @@ public class Leaderboard : MonoBehaviour
     {
         int version = PrepareLeaderboardView(ui);
         ui.title.text = "Top 20 Leaderboard";
-        ui.title.transform.localPosition = Vector3.up * 50;
 
         if (!Settings.instance.participateInLeaderboard)
         {
@@ -209,7 +204,7 @@ public class Leaderboard : MonoBehaviour
             return;
         }
 
-        ui.title.text = "Top 20 Leaderboard" + Environment.NewLine + Environment.NewLine + "Loading...";
+        ShowStatus(ui, "Loading...");
         List<LeaderboardEntry> entries = await GetTopPlayers(level, 20);
         if (version != ui.viewVersion) return; // Player switched tab or level while loading
         ShowLeaderboard(level, ui, entries, "Top 20 Leaderboard");
@@ -219,7 +214,6 @@ public class Leaderboard : MonoBehaviour
     {
         int version = PrepareLeaderboardView(ui);
         ui.title.text = "My Rank in Leaderboard";
-        ui.title.transform.localPosition = Vector3.up * 50;
 
         if (!Settings.instance.participateInLeaderboard)
         {
@@ -227,7 +221,7 @@ public class Leaderboard : MonoBehaviour
             return;
         }
 
-        ui.title.text = "My Rank in Leaderboard" + Environment.NewLine + Environment.NewLine + "Loading...";
+        ShowStatus(ui, "Loading...");
         List<LeaderboardEntry> entries = await GetMyRanks(level);
         if (version != ui.viewVersion) return; // Player switched tab or level while loading
         ShowLeaderboard(level, ui, entries, "My Rank in Leaderboard");
@@ -241,7 +235,16 @@ public class Leaderboard : MonoBehaviour
         ui.scrollView.SetActive(true);
         ui.starUI.container.SetActive(false);
         ui.rankingsContainer.SetActive(true);
+        ui.title.color = Color.black; // "New Personal Best!" may have changed it
+        ShowStatus(ui, "");
         return ++ui.viewVersion;
+    }
+
+    /// <summary>Shows a message where the entries go, or hides it if empty.</summary>
+    private void ShowStatus(LeaderboardUI ui, string message)
+    {
+        ui.status.text = message;
+        ui.status.gameObject.SetActive(message.Length > 0);
     }
 
     /// <summary>Hides all rows so entries from an earlier view don't linger.</summary>
@@ -297,6 +300,7 @@ public class Leaderboard : MonoBehaviour
     {
         ui.refresh.onClick.RemoveAllListeners();
         ui.refresh.onClick.AddListener(() => ShowStars(level, bestTime, ui, prevStars));
+        ShowStatus(ui, "");
         ui.viewVersion++; // Stops a pending leaderboard load from replacing the stars
         ui.starUI.container.SetActive(true);
         ui.rankingsContainer.SetActive(false);
@@ -371,6 +375,8 @@ public class Leaderboard : MonoBehaviour
 public class LeaderboardUI
 {
     public TextMeshProUGUI title;
+    /// <summary>Message shown in place of the entries, such as "Loading...".</summary>
+    public TextMeshProUGUI status;
     public GameObject container;
     public GameObject rowExample;
     public GameObject rowParent;
