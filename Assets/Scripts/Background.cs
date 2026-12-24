@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UI;
+using System.Text.RegularExpressions;
 
 /// <summary>
 /// Drives a 3-layer UI parallax background (Sky, Buildings, Windows) built from
@@ -11,13 +12,9 @@ using UnityEngine.UI;
 ///     viewWidth slice, the last level shows the rightmost slice.
 ///   - Continuous parallax scrolling as the camera moves within a level, each
 ///     layer at its own fraction of the camera's speed.
-///   - Full 360-degree rotation independence for gravity-flip: backgroundRoot
-///     is counter-rotated to stay upright regardless of its parent rig's
-///     rotation. Because a 3240x1964 window can never need more than its
-///     diagonal (~3789px) of coverage at any rotation angle, and the source
-///     image is 12000x4000, a single fixed margin - computed once, not per
-///     frame - keeps every level's position safely inside the image at any
-///     rotation, with no runtime resizing needed.
+///   - Scrolling stops exactly at the image's edges. The canvas is Screen Space
+///     - Camera, so it turns with the camera and needs no extra margin for
+///     gravity rotation.
 ///
 /// Hierarchy expectation (bottom to top so later siblings draw on top):
 ///   RotatingRig (rotates for gravity direction)
@@ -44,6 +41,10 @@ public class ParallaxSkylineBackground : MonoBehaviour
 
     private Camera cam;
 
+    [Header("Procedural")]
+    [Tooltip("Generate the sky, building tint and window lights from the level's time of day (see SkyPalette). Off = use the sprite and tints set here.")]
+    [SerializeField] private bool procedural = true;
+
     [Header("Tints (multiplied over each sprite)")]
     [SerializeField] private Color skyTint = Color.white;
     [SerializeField] private Color buildingsTint = Color.white;
@@ -60,6 +61,10 @@ public class ParallaxSkylineBackground : MonoBehaviour
     [Tooltip("Current live rotation of the rig, in degrees. Drive from your gravity/rotation system via SetRotation(). Full 360-degree rotation is supported.")]
     [SerializeField] private float currentRotationDegrees = 0f;
 
+    [Header("Zoom")]
+    [Tooltip("Size of Buildings/Windows. 1 = full size, lower = zoomed out. Below about 0.6 the picture may not fill tall screens.")]
+    [SerializeField, Range(0.6f, 1f)] private float zoom = 0.8f;
+
     [Header("Parallax")]
     [Tooltip("How fast Buildings/Windows scroll relative to camera movement within a level. 0 = fixed in place, 1 = moves exactly with the camera.")]
     [SerializeField, Range(0f, 1f)] private float buildingsParallaxFactor = 0.4f;
@@ -73,30 +78,17 @@ public class ParallaxSkylineBackground : MonoBehaviour
     [SerializeField] private int totalLevels = 24;
     private int levelIndex = 0;
 
-    // The largest a viewWidth x viewHeight window can ever need to be covered
-    // at ANY rotation angle - the rectangle's diagonal. Computed once, not per
-    // frame: it only depends on the fixed view dimensions.
-    private float _rotationSafetyMargin;
-
     // private void OnEnable() => Initialize();
     // private void OnValidate() => Initialize();
 
     private void Awake()
     {
-        float diagonal = Mathf.Sqrt(viewWidth * viewWidth + viewHeight * viewHeight);
-        _rotationSafetyMargin = diagonal * 0.5f;
-
         // skyImage.sprite = sky;
         // buildingsImage.sprite = buildings;
         // windowsImage.sprite = windows;
 
         string levelName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-        Level level;
-        if (LevelSelect.instance != null)
-        {
-            level = LevelSelect.instance.GetLevelByName(levelName);
-            levelIndex = level.world * 6 + level.level;
-        }
+        levelIndex = LevelIndexFromName(levelName);
 
         cam = Camera.main;
         GetComponent<Canvas>().worldCamera = cam;
@@ -105,6 +97,26 @@ public class ParallaxSkylineBackground : MonoBehaviour
         ApplySizing();
         // backgroundRoot.localRotation = Quaternion.Euler(0f, 0f, -currentRotationDegrees);
         ApplyPositions();
+
+        // Play mode only, so generated objects are never saved into a scene.
+        if (procedural && Application.isPlaying) BuildProcedural(levelName);
+    }
+
+    /// <summary>"W2L3" -> 8. Scenes not named like a level count as the first one.</summary>
+    private static int LevelIndexFromName(string name)
+    {
+        Match match = Regex.Match(name, @"^W(\d+)L(\d+)$");
+        if (!match.Success) return 0;
+        int world = int.Parse(match.Groups[1].Value);
+        int level = int.Parse(match.Groups[2].Value);
+        return (world - 1) * 6 + level - 1; // world and level start at 1
+    }
+
+    private void BuildProcedural(string levelName)
+    {
+        SkyPalette palette = SkyPalette.At(levelIndex);
+
+        ProceduralSky.BuildBackground(skyImage, buildingsImage, windowsImage, palette, levelIndex * 7919 + 17);
     }
 
     /// <summary>Call every frame (or whenever the camera moves) with the camera's current world-space X.</summary>
@@ -132,28 +144,29 @@ public class ParallaxSkylineBackground : MonoBehaviour
         skyImage.rectTransform.sizeDelta = new Vector2(viewWidth, viewHeight);
         buildingsImage.rectTransform.sizeDelta = new Vector2(sourceWidth, sourceHeight);
         windowsImage.rectTransform.sizeDelta = new Vector2(sourceWidth, sourceHeight);
+        buildingsImage.rectTransform.localScale = new Vector3(zoom, zoom, 1f);
+        windowsImage.rectTransform.localScale = new Vector3(zoom, zoom, 1f);
     }
 
     private void ApplyPositions()
     {
+        // Half the width of the picture that is on screen, in source pixels. The
+        // CanvasScaler decides the canvas width, so it can differ from viewWidth.
+        float halfViewWidth = ((RectTransform)transform).rect.width / 2f / zoom;
+
         // Nominal per-level center (source-pixel space): level 0 -> first
-        // viewWidth slice, last level -> final viewWidth slice.
-        float nominalMinCenter = viewWidth / 2f;
-        float nominalMaxCenter = sourceWidth - viewWidth / 2f;
+        // screen-width slice, last level -> final screen-width slice.
+        float nominalMinCenter = halfViewWidth;
+        float nominalMaxCenter = sourceWidth - halfViewWidth;
         float t = totalLevels > 1 ? (float)levelIndex / (totalLevels - 1) : 0f;
         t = Mathf.Clamp01(t);
         float levelBaseCenter = Mathf.Lerp(nominalMinCenter, nominalMaxCenter, t);
 
-        // Fixed safety bounds - reserve the rotation diagonal's half-width on
-        // both ends so scrolling/rotating never samples past the image edges.
-        float safeMinCenter = _rotationSafetyMargin;
-        float safeMaxCenter = sourceWidth - _rotationSafetyMargin;
-
         float cameraDeltaPixels = cam.transform.position.x * worldToUiPixelScale;
 
-        float buildingsCenterX = levelBaseCenter + cameraDeltaPixels * buildingsParallaxFactor;
-        buildingsCenterX = Mathf.Clamp(buildingsCenterX, safeMinCenter, safeMaxCenter);
-        float buildingsAnchoredX = sourceWidth / 2f - buildingsCenterX;
+        float buildingsCenterX = levelBaseCenter + cameraDeltaPixels * buildingsParallaxFactor / zoom;
+        buildingsCenterX = Mathf.Clamp(buildingsCenterX, nominalMinCenter, nominalMaxCenter);
+        float buildingsAnchoredX = (sourceWidth / 2f - buildingsCenterX) * zoom;
 
         SetX(buildingsImage, buildingsAnchoredX);
         SetX(windowsImage, buildingsAnchoredX); // identical to buildings - keeps them pixel-aligned
@@ -162,11 +175,10 @@ public class ParallaxSkylineBackground : MonoBehaviour
         // float skyCenterX = skyLevelBaseCenter + cameraDeltaPixels * skyParallaxFactor;
         // skyCenterX = Mathf.Clamp(skyCenterX, safeMinCenter, safeMaxCenter);
         // SetX(skyImage, sourceWidth / 2f - skyCenterX);
-        SetX(skyImage, cam.transform.position.x);
+        // The generated sky fills the screen, so it must not slide.
+        SetX(skyImage, procedural && Application.isPlaying ? 0f : cam.transform.position.x);
 
-        // Vertical stays centered on all layers at all times - the source
-        // image's 4000px height already exceeds the ~3789px worst-case
-        // diagonal, so no vertical adjustment is ever needed.
+        // Vertical stays centered on all layers at all times.
     }
 
     private static void SetX(Image image, float anchoredX)

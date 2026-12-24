@@ -28,6 +28,12 @@ public class MainMenu : MonoBehaviour
     [SerializeField] private GameObject optionsUI;
     /// <summary>The GameObject that contains the opt in/out button.</summary>
     [SerializeField] private GameObject optButton;
+    /// <summary>Time of day behind the menu, as a level number: 0 is W1L1's dawn, 23 is W4L6's night.</summary>
+    [SerializeField, Range(0f, 23f)] private float menuTimeOfDay = 23f;
+    /// <summary>How many screens wide the menu's city is. Levels are about 2.4.</summary>
+    [SerializeField, Range(1f, 2.4f)] private float menuZoom = 2f;
+    /// <summary>How fast the menu's city pans, in canvas units per second.</summary>
+    [SerializeField] private float menuScrollSpeed = 60f;
     /// <summary>Singleton instance for the Main menu</summary>
     public static MainMenu instance;
 
@@ -46,6 +52,19 @@ public class MainMenu : MonoBehaviour
         }
         
         DontDestroyOnLoad(gameObject);
+        BuildBackground();
+    }
+
+    /// <summary>Gives the menu the same generated sky and window lights as the levels.</summary>
+    private void BuildBackground()
+    {
+        // The background field is the City image; the sky and windows sit beside it.
+        Transform parent = background.transform.parent;
+        Image city = background.GetComponent<Image>();
+        Image windows = parent.Find("Windows").GetComponent<Image>();
+        ProceduralSky sky = ProceduralSky.BuildBackground(
+            parent.Find("BG").GetComponent<Image>(), city, windows, SkyPalette.At(menuTimeOfDay), 17);
+        gameObject.AddComponent<MenuSkylineScroll>().Set(city, windows, sky, menuZoom, menuScrollSpeed);
     }
 
     private void Start() {
